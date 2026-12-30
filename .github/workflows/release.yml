@@ -21,11 +21,15 @@ jobs:
               try:
                   d=json.load(urllib.request.urlopen(urllib.request.Request(u,headers={"Accept":"application/dns-json","User-Agent":"x"}),timeout=5)); return d.get("Status"),[a["data"] for a in d.get("Answer",[])]
               except Exception as e: return repr(e)
-          for i in range(24):
+          ns=[l.split("=")[-1].strip() for l in subprocess.run(["nslookup","-type=NS","trycloudflare.com"],capture_output=True,text=True).stdout.splitlines() if "nameserver" in l]
+          print(ns); print(subprocess.run(["nslookup","-type=SOA","trycloudflare.com"],capture_output=True,text=True).stdout)
+          for i in range(60):
+              o=subprocess.run(["nslookup",h,ns[0]],capture_output=True,text=True); ok="Name:" in o.stdout
+              print(round(time.time()-t0),"AUTH",ok,(o.stdout+o.stderr).replace("\n"," ")[-200:],flush=True)
+              if ok: break
+              time.sleep(3)
+          for i in range(6):
               a=doh(f"https://cloudflare-dns.com/dns-query?name={h}&type=A"); g=doh(f"https://dns.google/resolve?name={h}&type=A")
-              print(round(time.time()-t0),"CF",a,"GG",g,flush=True)
-              ip=(a[1] or g[1] or [None])[0] if isinstance(a,tuple) and isinstance(g,tuple) else None
-              ip=ip or "104.16.230.132"
-              r=subprocess.run(["curl.exe","-sS","-o","NUL","-w","%{http_code}","--resolve",f"{h}:443:{ip}",f"https://{h}/"],capture_output=True,text=True); print("  via",ip,r.stdout,r.stderr.strip(),flush=True)
-              time.sleep(5)
+              r=subprocess.run(["curl.exe","-sS","-o","NUL","-w","%{http_code}",f"https://{h}/"],capture_output=True,text=True)
+              print(round(time.time()-t0),"CF",a,"GG",g,r.stdout,r.stderr.strip(),flush=True); time.sleep(5)
           p.kill()
