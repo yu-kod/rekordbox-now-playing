@@ -147,25 +147,37 @@ PAGE = """<!DOCTYPE html>
 html,body{height:100%}
 body{margin:0;background:#17101c;color:#fbf4f7;font:500 16px/1.6 "Noto Sans CJK JP","Noto Sans JP",sans-serif;overflow:hidden auto}
 #back{position:fixed;inset:-60px;width:calc(100% + 120px);height:calc(100% + 120px);object-fit:cover;filter:blur(44px) brightness(.38) saturate(1.25);z-index:-1}
-main{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:clamp(20px,4vh,44px);padding:24px}
+main{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:clamp(20px,4vh,44px);padding:max(24px,env(safe-area-inset-top)) max(24px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-left))}
 #sleeve{width:min(100%,56vh,560px);aspect-ratio:1;flex:none;display:grid;place-items:center;background:#2a1b31;box-shadow:0 24px 60px #0009}
 #cover{width:100%;height:100%;object-fit:cover}
 svg{width:86%}
 #text{width:min(100%,560px)}
-h1{margin:0;font-weight:900;font-size:clamp(30px,8vmin,56px);line-height:1.15;overflow-wrap:anywhere}
-p{margin:.45em 0 0;font-size:clamp(19px,4.6vmin,30px);line-height:1.35;color:#d3c3cf;overflow-wrap:anywhere}
+h1{margin:0;font-weight:900;font-size:20vmin;line-height:1.12;overflow-wrap:anywhere;text-wrap:balance}
+p{margin:.45em 0 0;font-size:clamp(22px,6.4vmin,40px);line-height:1.35;color:#d3c3cf;overflow-wrap:anywhere}
 #lost{font-size:16px;color:#ff8a9a}
+#hint{font-size:16px}
+:root:fullscreen #hint{display:none}
 @media (orientation:landscape) and (max-height:620px){main{flex-direction:row}#sleeve{width:min(46%,78vh)}#text{flex:0 1 560px}}
 </style>
 <img id="back" alt="" hidden>
 <main>
 <div id="sleeve"><img id="cover" alt="" hidden>
 <svg id="disc" viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="98" fill="#0d0810"/><g fill="none" stroke="#3b2a43"><circle cx="100" cy="100" r="86"/><circle cx="100" cy="100" r="74"/><circle cx="100" cy="100" r="62"/><circle cx="100" cy="100" r="50"/></g><circle cx="100" cy="100" r="36" fill="#ff5d73"/><circle cx="100" cy="100" r="5" fill="#17101c"/></svg></div>
-<div id="text" aria-live="polite"><h1 id="title">曲を待っています</h1><p id="by"></p><p id="lost" hidden>PCとの接続が切れています</p></div>
+<div id="text" aria-live="polite"><h1 id="title">曲を待っています</h1><p id="by"></p><p id="lost" hidden>PCとの接続が切れています</p><p id="hint">画面をタップすると全画面になります</p></div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
 let id = 0;
+// 画面に収まる範囲で、曲名をできるだけ大きくする
+function fit() {
+  for (let px = Math.min(innerWidth, innerHeight) * .2; px >= 28; px -= 2) {
+    $("title").style.fontSize = px + "px";
+    if (document.querySelector("main").offsetHeight <= innerHeight) break;
+  }
+}
+addEventListener("resize", fit);
+document.addEventListener("fullscreenchange", fit);
+fit();
 async function poll() {
   try {
     const t = await (await fetch("/now", { signal: AbortSignal.timeout(5000) })).json();
@@ -176,6 +188,7 @@ async function poll() {
       $("by").textContent = t.by;
       for (const el of [$("cover"), $("back")]) { el.hidden = !t.art; if (t.art) el.src = "/art?" + id; }
       $("disc").toggleAttribute("hidden", t.art);
+      fit();
     }
   } catch { $("lost").hidden = false; }
   setTimeout(poll, 1000);
@@ -183,7 +196,11 @@ async function poll() {
 poll();
 const awake = () => document.visibilityState === "visible" && navigator.wakeLock?.request("screen").catch(() => {});
 document.addEventListener("visibilitychange", awake);
-document.addEventListener("click", awake);
+document.addEventListener("click", () => {
+  awake();
+  // 全画面はタップなしでは始められない（ブラウザの制限）
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen?.({ navigationUI: "hide" }).catch(() => {});
+});
 awake();
 </script></html>"""
 
