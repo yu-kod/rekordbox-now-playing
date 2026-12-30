@@ -156,6 +156,20 @@ def find_cloudflared():
     return str(exe)
 
 
+def wait_for_dns(host):
+    # 発行直後に開くと「見つからない」がスマホ側に記憶されるので、引けるようになるまでQRを出さない
+    request = urllib.request.Request(f"https://cloudflare-dns.com/dns-query?name={host}&type=A",
+                                     headers={"Accept": "application/dns-json", "User-Agent": "now-playing"})
+    for _ in range(30):
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                if json.load(response).get("Answer"):
+                    return
+        except OSError:
+            pass
+        time.sleep(1)
+
+
 def open_tunnel(port):
     global public_url
     failed = False
@@ -168,6 +182,7 @@ def open_tunnel(port):
                 if m := re.search(r"https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com", line):
                     url = m[0]
                 if url and url != public_url and "Registered tunnel connection" in line:
+                    wait_for_dns(url.removeprefix("https://"))
                     public_url, failed = url, False
                     print(f"ネット経由で見る場合：{url}（QRコード：http://127.0.0.1:{port}/qr）")
                     if not usb_connected.is_set():

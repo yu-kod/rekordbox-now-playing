@@ -85,16 +85,10 @@ try:
         raise SystemExit("トンネルが開かない")
     assert m[0].encode() in get("/qr") and b"<svg" in get("/qr")
     if os.name == "nt":
-        time.sleep(10)
-        for _ in range(20):
-            try:
-                req = urllib.request.Request(m[0] + "/now", headers={"User-Agent": "Mozilla/5.0"})
-                assert json.loads(urllib.request.urlopen(req, timeout=5).read()) == now
-                break
-            except OSError as e:
-                print(e); time.sleep(5)
-        else:
-            raise SystemExit("外から見えない")
+        # GitHubのDNSは新しい名前をなかなか返さないので、公開DNSで引く
+        out = subprocess.run(["curl.exe", "-sS", "--retry", "8", "--retry-all-errors", "--retry-delay", "3",
+                              "--doh-url", "https://cloudflare-dns.com/dns-query", m[0] + "/now"], capture_output=True, text=True)
+        assert out.returncode == 0 and json.loads(out.stdout) == now, out
         print("トンネル経由 ok")
     else:
         assert m[0] == "https://test-abc.trycloudflare.com", m[0]
