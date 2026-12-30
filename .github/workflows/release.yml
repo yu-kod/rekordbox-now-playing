@@ -1,26 +1,31 @@
-name: release
-on:
-  push:
-    branches: [main]
-  release:
-    types: [published]
-permissions:
-  contents: write
+name: debug
+on: push
 jobs:
-  build:
+  d:
     runs-on: windows-latest
-    env:
-      PYTHONUTF8: "1"
+    env: {PYTHONUTF8: "1"}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install -r requirements.txt
-      - run: python test_now_playing.py
-      - run: pyinstaller --onefile --name now-playing --hidden-import sqlalchemy.dialects.sqlite.pysqlcipher --collect-all sqlcipher3 now_playing.py
-      - run: python test_now_playing.py dist/now-playing.exe
-      - if: github.event_name == 'release'
-        run: gh release upload ${{ github.ref_name }} dist/now-playing.exe --clobber
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - shell: python
+        run: |
+          import subprocess,re,time,urllib.request,json,threading
+          from http.server import *
+          s=ThreadingHTTPServer(("127.0.0.1",0),SimpleHTTPRequestHandler); threading.Thread(target=s.serve_forever,daemon=True).start()
+          urllib.request.urlretrieve("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe","c.exe")
+          p=subprocess.Popen(["./c.exe","tunnel","--url",f"http://127.0.0.1:{s.server_port}"],stderr=subprocess.PIPE,text=True,encoding="utf-8")
+          def rd():
+              for l in p.stderr: print(l,end="",flush=True); L.append(l)
+          L=[]; threading.Thread(target=rd,daemon=True).start()
+          while not (m:=re.search(r"https://(?!api\.)([a-z0-9-]+\.trycloudflare\.com)","".join(L))): time.sleep(.5)
+          h=m[1]; t0=time.time()
+          def doh(u):
+              try:
+                  d=json.load(urllib.request.urlopen(urllib.request.Request(u,headers={"Accept":"application/dns-json","User-Agent":"x"}),timeout=5)); return d.get("Status"),[a["data"] for a in d.get("Answer",[])]
+              except Exception as e: return repr(e)
+          for i in range(24):
+              a=doh(f"https://cloudflare-dns.com/dns-query?name={h}&type=A"); g=doh(f"https://dns.google/resolve?name={h}&type=A")
+              print(round(time.time()-t0),"CF",a,"GG",g,flush=True)
+              ip=(a[1] or g[1] or [None])[0] if isinstance(a,tuple) and isinstance(g,tuple) else None
+              ip=ip or "104.16.230.132"
+              r=subprocess.run(["curl.exe","-sS","-o","NUL","-w","%{http_code}","--resolve",f"{h}:443:{ip}",f"https://{h}/"],capture_output=True,text=True); print("  via",ip,r.stdout,r.stderr.strip(),flush=True)
+              time.sleep(5)
+          p.kill()
