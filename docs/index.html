@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ja"><meta charset="utf-8"><title>いま流れてる曲</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:#17101c;color:#fbf4f7;font:500 16px/1.6 "Noto Sans CJK JP","Noto Sans JP",sans-serif;overflow:hidden auto}
+#back{position:fixed;inset:-60px;width:calc(100% + 120px);height:calc(100% + 120px);object-fit:cover;filter:blur(44px) brightness(.38) saturate(1.25);z-index:-1}
+main{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:clamp(20px,4vh,44px);padding:max(24px,env(safe-area-inset-top)) max(24px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-left))}
+#sleeve{width:min(100%,56vh,560px);aspect-ratio:1;flex:none;display:grid;place-items:center;background:#2a1b31;box-shadow:0 24px 60px #0009}
+#cover{width:100%;height:100%;object-fit:cover}
+svg{width:86%}
+#text{width:min(100%,560px)}
+h1{margin:0;font-weight:900;font-size:20vmin;line-height:1.12;overflow-wrap:anywhere;text-wrap:balance}
+p{margin:.45em 0 0;font-size:clamp(22px,6.4vmin,40px);line-height:1.35;color:#d3c3cf;overflow-wrap:anywhere}
+#lost{font-size:16px;color:#ff8a9a}
+#hint{font-size:16px}
+:root:fullscreen #hint{display:none}
+@media (orientation:landscape) and (max-height:620px){main{flex-direction:row}#sleeve{width:min(46%,78vh)}#text{flex:0 1 560px}}
+</style>
+<img id="back" alt="" hidden>
+<main>
+<div id="sleeve"><img id="cover" alt="" hidden>
+<svg id="disc" viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="98" fill="#0d0810"/><g fill="none" stroke="#3b2a43"><circle cx="100" cy="100" r="86"/><circle cx="100" cy="100" r="74"/><circle cx="100" cy="100" r="62"/><circle cx="100" cy="100" r="50"/></g><circle cx="100" cy="100" r="36" fill="#ff5d73"/><circle cx="100" cy="100" r="5" fill="#17101c"/></svg></div>
+<div id="text" aria-live="polite"><h1 id="title">曲を待っています</h1><p id="by"></p><p id="lost" hidden>接続が切れています</p><p id="hint">画面をタップすると全画面になります</p></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let id = 0;
+$("hint").hidden = !document.fullscreenEnabled;  // iPhoneなど全画面にできない機種
+// 画面に収まる範囲で、曲名をできるだけ大きくする
+function fit() {
+  for (let px = Math.min(innerWidth, innerHeight) * .2; px >= 28; px -= 2) {
+    $("title").style.fontSize = px + "px";
+    if (document.querySelector("main").offsetHeight <= innerHeight) break;
+  }
+}
+addEventListener("resize", fit);
+document.addEventListener("fullscreenchange", fit);
+fit();
+function show(t, art) {
+  if (t.id === id) return;
+  id = t.id;
+  $("title").textContent = !id ? "曲を待っています" : t.title || "（曲名なし）";
+  $("by").textContent = t.by || "";
+  for (const el of [$("cover"), $("back")]) { el.hidden = !art; if (art) el.src = art; }
+  $("disc").toggleAttribute("hidden", !!art);
+  fit();
+}
+
+// USB：PCに毎秒聞く
+async function poll() {
+  try {
+    const t = await (await fetch("/now", { signal: AbortSignal.timeout(5000) })).json();
+    $("lost").hidden = true;
+    show(t, t.art ? "/art?" + t.id : "");
+  } catch { $("lost").hidden = false; }
+  setTimeout(poll, 1000);
+}
+
+// ネット：ntfy.shから受け取る
+function listen(topic) {
+  let source, timer, watchdog, last;
+  const alive = () => {
+    clearTimeout(watchdog);
+    watchdog = setTimeout(connect, 100000);  // 45秒ごとの生存通知が途絶えたらつなぎ直す
+    $("lost").hidden = true;
+  };
+  const connect = () => {
+    source?.close();
+    source = new EventSource(`https://ntfy.sh/${encodeURIComponent(topic)}/sse?since=12h`);
+    alive();
+    source.addEventListener("open", alive);
+    source.addEventListener("keepalive", alive);
+    source.onmessage = e => {
+      alive();
+      try {
+        const m = JSON.parse(e.data), t = JSON.parse(m.message), url = m.attachment?.url;
+        last = [t, url?.startsWith("https://ntfy.sh/") ? url : ""];
+      } catch { return; }
+      clearTimeout(timer);
+      timer = setTimeout(() => show(...last), 200);  // 接続直後は過去の曲がまとめて届くので、最後だけ出す
+    };
+    source.onerror = () => {
+      $("lost").hidden = false;
+      if (source.readyState === EventSource.CLOSED) { clearTimeout(watchdog); watchdog = setTimeout(connect, 5000); }
+    };
+  };
+  connect();
+  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && connect());
+}
+
+const topic = location.hash.slice(1);
+if (topic) listen(topic);
+else if (["localhost", "127.0.0.1"].includes(location.hostname)) poll();
+else $("title").textContent = "PCに出るQRコードから開いてください";
+const awake = () => document.visibilityState === "visible" && navigator.wakeLock?.request("screen").catch(() => {});
+document.addEventListener("visibilitychange", awake);
+document.addEventListener("click", () => {
+  awake();
+  // 全画面はタップなしでは始められない（ブラウザの制限）
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen?.({ navigationUI: "hide" }).catch(() => {});
+});
+awake();
+</script></html>

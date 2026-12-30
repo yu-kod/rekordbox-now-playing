@@ -1,7 +1,7 @@
 """rekordboxで再生中の曲を、USBかインターネット経由でスマホに表示する。"""
 import json
 import os
-import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -20,7 +20,8 @@ from sqlalchemy import text
 
 PHONE_PORT = 8000
 ADB_URL = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
-TUNNEL_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+NTFY = "https://ntfy.sh"
+PAGES = "https://yu-kod.github.io/rekordbox-now-playing/"
 TOOLS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "rekordbox-now-playing"
 APP_DIR = Path(sys.executable if getattr(sys, "frozen", False) else __file__).parent
 TRACK_FILE = APP_DIR / "current_track.txt"  # rkbx_linkの出力。あれば履歴より優先する
@@ -30,7 +31,7 @@ LEFT JOIN djmdArtist a ON a.ID = c.ArtistID
 LEFT JOIN djmdArtist p ON p.ID = c.ComposerID """
 
 current = {"id": 0, "title": "", "by": "", "art": None}
-public_url = None
+topic = ""
 usb_connected = threading.Event()
 
 
@@ -143,61 +144,52 @@ def connect_phone(port):
 
 
 # ---- スマホ（インターネット） ----
-def find_cloudflared():
-    if found := shutil.which("cloudflared"):
-        return found
-    exe = TOOLS / "cloudflared.exe"
-    if not exe.exists():
-        print("初回の準備：ネット接続ツール（Cloudflare公式のcloudflared）をダウンロードしています…")
-        TOOLS.mkdir(parents=True, exist_ok=True)
-        part = exe.with_suffix(".part")  # 途中で切れたファイルを本物として使わない
-        urllib.request.urlretrieve(TUNNEL_URL, part)
-        part.replace(exe)
-    return str(exe)
-
-
-def wait_for_dns(host):
-    # 発行直後に開くと「見つからない」がスマホ側に記憶されるので、引けるようになるまでQRを出さない
-    request = urllib.request.Request(f"https://cloudflare-dns.com/dns-query?name={host}&type=A",
-                                     headers={"Accept": "application/dns-json", "User-Agent": "now-playing"})
-    for _ in range(30):
-        try:
-            with urllib.request.urlopen(request, timeout=5) as response:
-                if json.load(response).get("Answer"):
-                    return
-        except OSError:
-            pass
-        time.sleep(1)
-
-
-def open_tunnel(port):
-    global public_url
+def publish():
+    """現在の曲をntfy.shへ送る。スマホのページはそこから受け取る。"""
+    sent = too_big = None
     failed = False
     while True:
+        now = current
+        if now is sent:
+            time.sleep(.5)
+            continue
+        message = json.dumps({k: now[k] for k in ("id", "title", "by")})
         try:
-            p = subprocess.Popen([find_cloudflared(), "tunnel", "--url", f"http://127.0.0.1:{port}"],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
-            url = None
-            for line in p.stderr:  # 読み続けないとcloudflaredが止まる
-                if m := re.search(r"https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com", line):
-                    url = m[0]
-                if url and url != public_url and "Registered tunnel connection" in line:
-                    wait_for_dns(url.removeprefix("https://"))
-                    public_url, failed = url, False
-                    print(f"ネット経由で見る場合：{url}（QRコード：http://127.0.0.1:{port}/qr）")
-                    if not usb_connected.is_set():
-                        webbrowser.open(f"http://127.0.0.1:{port}/qr")
-            reason = "接続ツールが終了しました"
+            if now["art"] and now is not too_big:
+                request = urllib.request.Request(f"{NTFY}/{topic}", now["art"].read_bytes(), method="PUT",
+                                                 headers={"Message": message, "Filename": "cover.jpg"})
+            else:
+                request = urllib.request.Request(f"{NTFY}/{topic}", message.encode())
+            urllib.request.urlopen(request, timeout=15).close()
+            sent = now
+            if failed:
+                print("ネット経由の送信が復旧しました。")
+            failed = False
         except Exception as e:
-            reason = e
-        public_url = None
-        if not failed:
+            if getattr(e, "code", None) == 413 and now["art"]:  # 大きすぎるジャケットは諦めて曲名だけ送る
+                too_big = now
+                continue
+            if not failed:
+                print(f"ネット経由の送信に失敗しました。続けて試します（USB接続には影響しません）：{e}")
             failed = True
-            print(f"ネット経由の準備に失敗しました。続けて試します：{reason}")
-        time.sleep(10)
+            time.sleep(5)
+
+
+def load_topic():
+    file = TOOLS / "topic.txt"  # 毎回同じにして、スマホ側はページを開き直すだけで済むようにする
+    if not file.exists():
+        TOOLS.mkdir(parents=True, exist_ok=True)
+        file.write_text(secrets.token_urlsafe(16))
+    return file.read_text().strip()
+
+
+def show_qr(port):
+    if not usb_connected.wait(8):
+        webbrowser.open(f"http://127.0.0.1:{port}/qr")
 
 
 # ---- 表示 ----
+PAGE = Path(__file__).with_name("docs") / "index.html"
 QR_PAGE = """<!DOCTYPE html>
 <html lang="ja"><meta charset="utf-8"><title>スマホで開く</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -205,86 +197,17 @@ QR_PAGE = """<!DOCTYPE html>
 h1{margin:0;font-size:32px}svg{width:min(80vw,360px);height:auto;background:#fff}p{margin:0;overflow-wrap:anywhere}</style>
 <h1>スマホのカメラで読み取ってください</h1>%s<p>%s</p><p>開いたら、このタブは閉じて大丈夫です。</p></html>"""
 
-PAGE = """<!DOCTYPE html>
-<html lang="ja"><meta charset="utf-8"><title>いま流れてる曲</title>
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<link rel="icon" href="data:,">
-<style>
-:root{color-scheme:dark}
-*{box-sizing:border-box;min-width:0}
-[hidden]{display:none!important}
-html,body{height:100%}
-body{margin:0;background:#17101c;color:#fbf4f7;font:500 16px/1.6 "Noto Sans CJK JP","Noto Sans JP",sans-serif;overflow:hidden auto}
-#back{position:fixed;inset:-60px;width:calc(100% + 120px);height:calc(100% + 120px);object-fit:cover;filter:blur(44px) brightness(.38) saturate(1.25);z-index:-1}
-main{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:clamp(20px,4vh,44px);padding:max(24px,env(safe-area-inset-top)) max(24px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-left))}
-#sleeve{width:min(100%,56vh,560px);aspect-ratio:1;flex:none;display:grid;place-items:center;background:#2a1b31;box-shadow:0 24px 60px #0009}
-#cover{width:100%;height:100%;object-fit:cover}
-svg{width:86%}
-#text{width:min(100%,560px)}
-h1{margin:0;font-weight:900;font-size:20vmin;line-height:1.12;overflow-wrap:anywhere;text-wrap:balance}
-p{margin:.45em 0 0;font-size:clamp(22px,6.4vmin,40px);line-height:1.35;color:#d3c3cf;overflow-wrap:anywhere}
-#lost{font-size:16px;color:#ff8a9a}
-#hint{font-size:16px}
-:root:fullscreen #hint{display:none}
-@media (orientation:landscape) and (max-height:620px){main{flex-direction:row}#sleeve{width:min(46%,78vh)}#text{flex:0 1 560px}}
-</style>
-<img id="back" alt="" hidden>
-<main>
-<div id="sleeve"><img id="cover" alt="" hidden>
-<svg id="disc" viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="98" fill="#0d0810"/><g fill="none" stroke="#3b2a43"><circle cx="100" cy="100" r="86"/><circle cx="100" cy="100" r="74"/><circle cx="100" cy="100" r="62"/><circle cx="100" cy="100" r="50"/></g><circle cx="100" cy="100" r="36" fill="#ff5d73"/><circle cx="100" cy="100" r="5" fill="#17101c"/></svg></div>
-<div id="text" aria-live="polite"><h1 id="title">曲を待っています</h1><p id="by"></p><p id="lost" hidden>PCとの接続が切れています</p><p id="hint">画面をタップすると全画面になります</p></div>
-</main>
-<script>
-const $ = id => document.getElementById(id);
-let id = 0;
-$("hint").hidden = !document.fullscreenEnabled;  // iPhoneなど全画面にできない機種
-// 画面に収まる範囲で、曲名をできるだけ大きくする
-function fit() {
-  for (let px = Math.min(innerWidth, innerHeight) * .2; px >= 28; px -= 2) {
-    $("title").style.fontSize = px + "px";
-    if (document.querySelector("main").offsetHeight <= innerHeight) break;
-  }
-}
-addEventListener("resize", fit);
-document.addEventListener("fullscreenchange", fit);
-fit();
-async function poll() {
-  try {
-    const t = await (await fetch("/now", { signal: AbortSignal.timeout(5000) })).json();
-    $("lost").hidden = true;
-    if (t.id && t.id !== id) {
-      id = t.id;
-      $("title").textContent = t.title || "（曲名なし）";
-      $("by").textContent = t.by;
-      for (const el of [$("cover"), $("back")]) { el.hidden = !t.art; if (t.art) el.src = "/art?" + id; }
-      $("disc").toggleAttribute("hidden", t.art);
-      fit();
-    }
-  } catch { $("lost").hidden = false; }
-  setTimeout(poll, 1000);
-}
-poll();
-const awake = () => document.visibilityState === "visible" && navigator.wakeLock?.request("screen").catch(() => {});
-document.addEventListener("visibilitychange", awake);
-document.addEventListener("click", () => {
-  awake();
-  // 全画面はタップなしでは始められない（ブラウザの制限）
-  if (!document.fullscreenElement) document.documentElement.requestFullscreen?.({ navigationUI: "hide" }).catch(() => {});
-});
-awake();
-</script></html>"""
-
-
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         now, path = current, self.path.split("?")[0]
         if path == "/":
-            self.reply("text/html; charset=utf-8", PAGE.encode())
+            self.reply("text/html; charset=utf-8", PAGE.read_bytes())
         elif path == "/now":
             self.reply("application/json", json.dumps({**now, "art": bool(now["art"])}).encode())
-        elif path == "/qr" and public_url:
-            svg = segno.make(public_url).svg_inline(scale=8, border=4, omitsize=True)
-            self.reply("text/html; charset=utf-8", (QR_PAGE % (svg, public_url)).encode())
+        elif path == "/qr":
+            url = f"{PAGES}#{topic}"
+            svg = segno.make(url).svg_inline(scale=8, border=4, omitsize=True)
+            self.reply("text/html; charset=utf-8", (QR_PAGE % (svg, url)).encode())
         elif path == "/art" and now["art"]:
             self.reply("image/jpeg", now["art"].read_bytes())
         else:
@@ -303,6 +226,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global topic
     sys.stdout.reconfigure(encoding=None if sys.stdout.isatty() else "utf-8", line_buffering=True)
     print("いま流れてる曲（終了するときはこの画面を閉じてください）\n")
     db = MasterDatabase(sys.argv[1] if len(sys.argv) > 1 else None)  # 引数はテスト用
@@ -310,8 +234,11 @@ def main():
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=connect_phone, args=(port,), daemon=True).start()
-    threading.Thread(target=open_tunnel, args=(port,), daemon=True).start()
+    topic = load_topic()
+    threading.Thread(target=publish, daemon=True).start()
+    threading.Thread(target=show_qr, args=(port,), daemon=True).start()
     print(f"このPCで見る場合：http://127.0.0.1:{port}/")
+    print(f"ネット経由で見る場合：{PAGES}#{topic}（QRコード：http://127.0.0.1:{port}/qr）")
     watch(db)
 
 

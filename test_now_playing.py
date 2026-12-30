@@ -8,7 +8,7 @@ from sqlalchemy import text
 from sqlcipher3 import dbapi2
 
 here = Path(__file__).parent
-cmd = [str(Path(sys.argv[1]).resolve())] if len(sys.argv) > 1 else [sys.executable, str(here / "now_playing.py")]
+cmd = [str(Path(sys.argv[1]).resolve())] if len(sys.argv) > 1 and sys.argv[1] != "--online" else [sys.executable, str(here / "now_playing.py")]
 tmp = Path(tempfile.mkdtemp())
 (tmp / "share/PIONEER").mkdir(parents=True)
 (tmp / "share/PIONEER/a.jpg").write_bytes(b"JPEG")
@@ -32,14 +32,11 @@ ins("djmdContent", ID="10", Title="作曲者あり", ArtistID="1", ComposerID="2
 ins("djmdContent", ID="11", Title="作曲者なし", ArtistID="1", ComposerID="", ImagePath="")
 ins("djmdSongHistory", ID="z", ContentID="11")
 
-env = dict(os.environ)
+env = {**os.environ, "LOCALAPPDATA": str(tmp)}
 log = tmp / "adb.log"
 if os.name != "nt":  # 偽のadbで呼び出しを記録する
     fake = tmp / "adb"
     fake.write_text(f'#!/bin/sh\necho "$@" >> {log}\n[ "$1" = devices ] && printf "List\\nS1\\tdevice\\n"\nexit 0\n')
-    fake.chmod(0o755)
-    fake = tmp / "cloudflared"
-    fake.write_text("#!/bin/sh\necho 'POST https://api.trycloudflare.com/tunnel' >&2\necho '| https://test-abc.trycloudflare.com |' >&2\necho 'INF Registered tunnel connection' >&2\nexec sleep 60\n")
     fake.chmod(0o755)
     env["BROWSER"] = "true"
     env["PATH"] = f"{tmp}:{env['PATH']}"
@@ -77,21 +74,19 @@ try:
         time.sleep(3)
         calls = log.read_text()
         assert calls.count("reverse tcp:8000 tcp:" + url.rsplit(":", 1)[1]) == 1 and calls.count("am start") == 1, calls
-    for line in p.stdout:  # Windowsでは本物のcloudflaredを取得して、外から見えることまで確かめる
-        print(line, end="")
-        if m := re.search(r"https://\S+\.trycloudflare\.com", line):
-            break
-    else:
-        raise SystemExit("トンネルが開かない")
-    assert m[0].encode() in get("/qr") and b"<svg" in get("/qr")
-    if os.name == "nt":
-        # GitHubのDNSは新しい名前をなかなか返さないので、公開DNSで引く
-        out = subprocess.run(["curl.exe", "-sS", "--retry", "8", "--retry-all-errors", "--retry-delay", "3",
-                              "--doh-url", "https://cloudflare-dns.com/dns-query", m[0] + "/now"], capture_output=True, text=True)
-        assert out.returncode == 0 and json.loads(out.stdout) == now, out
-        print("トンネル経由 ok")
-    else:
-        assert m[0] == "https://test-abc.trycloudflare.com", m[0]
+    line = next(l for l in p.stdout if "ネット経由で見る場合" in l)
+    page = re.search(r"https://\S+#[\w-]+", line)[0]
+    assert page.encode() in get("/qr") and b"<svg" in get("/qr")
+    if "--online" in sys.argv:  # 本物のntfy.shを通して、ブラウザに出るところまで
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            pg = pw.chromium.launch(channel="chrome").new_page()
+            pg.goto(url + "/#" + page.split("#")[1])
+            pg.wait_for_function("title.textContent === '作曲者なし'", timeout=30000)
+            ins("djmdSongHistory", ID="c", ContentID="10")
+            pg.wait_for_function("title.textContent === '作曲者あり' && cover.src.startsWith('https://ntfy.sh/')", timeout=30000)
+            assert pg.request.get(pg.evaluate("cover.src")).body() == b"JPEG"
+            print("ntfy.sh経由 ok")
 finally:
     p.kill()
 

@@ -10,7 +10,7 @@ rekordbox 6 / 7（Windows）で再生中の曲の曲名・作曲者・ジャケ�
 
 Releasesから `now-playing.exe` をダウンロードして、ダブルクリックします。
 
-- **インターネットで使う：** PCに出るQRコードを、スマホのカメラで読み取ります。PCとスマホは別々の回線でも使えます。
+- **インターネットで使う：** PCに出るQRコードを、スマホのカメラで読み取ります。PCとスマホは別々の回線でも使えます。QRコードは毎回同じなので、2回目からは同じページを開くだけです。
 - **USBで使う（Android）：** 「USBデバッグ」をオンにしてPCにつなぎ、「USBデバッグを許可」を押すと、ブラウザが自動で開きます。会場の回線に左右されません。
 
 画面を1回タップすると、アドレスバーが消えて全画面になります。終了するときは、PCの黒い画面を閉じます。
@@ -19,8 +19,8 @@ Releasesから `now-playing.exe` をダウンロードして、ダブルクリ�
 
 ## 知っておくこと
 
-- 初回だけネット接続が必要です。USB用のadbをGoogle、インターネット用のcloudflaredをCloudflareの公式配布元から `%LOCALAPPDATA%\rekordbox-now-playing` に取得します。
-- インターネットで使うときは、[Cloudflareの一時的な公開URL](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/)を使います。URLを知っている人は誰でも、再生中の曲名・作曲者・ジャケットを見られます。URLは起動するたびに変わります。
+- USBで使う場合も、初回だけネット接続が必要です。adbをGoogleの公式サイトから `%LOCALAPPDATA%\rekordbox-now-playing` に取得します。
+- ネットにつながっているPCでは、再生中の曲名・作曲者・ジャケットを中継サービス [ntfy.sh](https://ntfy.sh) に送ります。QRコードのURLを知っている人は誰でも見られます。
 - rekordboxのデータベースは読み取るだけで、書き込みません。
 - 曲が切り替わるのは、rekordboxの再生履歴に載ったとき（再生開始から約1分後）です。
 - 作曲者が空の曲は、アーティスト名を表示します。
