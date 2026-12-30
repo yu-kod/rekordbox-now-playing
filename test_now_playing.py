@@ -38,6 +38,10 @@ if os.name != "nt":  # 偽のadbで呼び出しを記録する
     fake = tmp / "adb"
     fake.write_text(f'#!/bin/sh\necho "$@" >> {log}\n[ "$1" = devices ] && printf "List\\nS1\\tdevice\\n"\nexit 0\n')
     fake.chmod(0o755)
+    fake = tmp / "cloudflared"
+    fake.write_text("#!/bin/sh\necho 'POST https://api.trycloudflare.com/tunnel' >&2\necho '| https://test-abc.trycloudflare.com |' >&2\necho 'INF Registered tunnel connection' >&2\nexec sleep 60\n")
+    fake.chmod(0o755)
+    env["BROWSER"] = "true"
     env["PATH"] = f"{tmp}:{env['PATH']}"
 
 p = subprocess.Popen([*cmd, str(path)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, encoding="utf-8")
@@ -73,6 +77,27 @@ try:
         time.sleep(3)
         calls = log.read_text()
         assert calls.count("reverse tcp:8000 tcp:" + url.rsplit(":", 1)[1]) == 1 and calls.count("am start") == 1, calls
+    for line in p.stdout:  # Windowsでは本物のcloudflaredを取得して、外から見えることまで確かめる
+        print(line, end="")
+        if m := re.search(r"https://\S+\.trycloudflare\.com", line):
+            break
+    else:
+        raise SystemExit("トンネルが開かない")
+    assert m[0].encode() in get("/qr") and b"<svg" in get("/qr")
+    if os.name == "nt":
+        time.sleep(10)
+        for _ in range(20):
+            try:
+                req = urllib.request.Request(m[0] + "/now", headers={"User-Agent": "Mozilla/5.0"})
+                assert json.loads(urllib.request.urlopen(req, timeout=5).read()) == now
+                break
+            except OSError as e:
+                print(e); time.sleep(5)
+        else:
+            raise SystemExit("外から見えない")
+        print("トンネル経由 ok")
+    else:
+        assert m[0] == "https://test-abc.trycloudflare.com", m[0]
 finally:
     p.kill()
 

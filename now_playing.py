@@ -1,6 +1,7 @@
-"""rekordboxで再生中の曲を、USBでつないだAndroidスマホに表示する。"""
+"""rekordboxで再生中の曲を、USBかインターネット経由でスマホに表示する。"""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -8,15 +9,19 @@ import threading
 import time
 import traceback
 import urllib.request
+import webbrowser
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import segno
 from pyrekordbox.masterdb import MasterDatabase
 from sqlalchemy import text
 
 PHONE_PORT = 8000
 ADB_URL = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
+TUNNEL_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+TOOLS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "rekordbox-now-playing"
 APP_DIR = Path(sys.executable if getattr(sys, "frozen", False) else __file__).parent
 TRACK_FILE = APP_DIR / "current_track.txt"  # rkbx_linkの出力。あれば履歴より優先する
 
@@ -25,6 +30,8 @@ LEFT JOIN djmdArtist a ON a.ID = c.ArtistID
 LEFT JOIN djmdArtist p ON p.ID = c.ComposerID """
 
 current = {"id": 0, "title": "", "by": "", "art": None}
+public_url = None
+usb_connected = threading.Event()
 
 
 # ---- rekordbox ----
@@ -88,14 +95,13 @@ def watch(db):
 def find_adb():
     if found := shutil.which("adb"):
         return found
-    home = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "rekordbox-now-playing"
-    adb = home / "platform-tools" / "adb.exe"
+    adb = TOOLS / "platform-tools" / "adb.exe"
     if not adb.exists():
         print("初回の準備：スマホ接続ツール（Google公式のadb）をダウンロードしています…")
-        home.mkdir(parents=True, exist_ok=True)
+        TOOLS.mkdir(parents=True, exist_ok=True)
         archive, _ = urllib.request.urlretrieve(ADB_URL)
         with zipfile.ZipFile(archive) as z:
-            z.extractall(home)
+            z.extractall(TOOLS)
         os.remove(archive)
     return str(adb)
 
@@ -106,9 +112,9 @@ def connect_phone(port):
         # 常駐するadbサーバーにパイプを握られると固まるので、起動だけは出力を捨てる
         subprocess.run([adb, "start-server"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     except Exception as e:
-        print(f"スマホ接続の準備に失敗しました。ネット接続を確認して、起動し直してください：{e}")
+        print(f"USB接続の準備に失敗しました。USBを使う場合は、ネット接続を確認して起動し直してください：{e}")
         return
-    print("スマホをUSBでつないでください。")
+    print("USBで使う場合は、スマホをつないでください。")
     opened, before = set(), {}
     while True:
         out = subprocess.run([adb, "devices"], capture_output=True, text=True).stdout
@@ -126,7 +132,8 @@ def connect_phone(port):
                 print(f"スマホとの接続に失敗しました：{r.stderr.strip()}")
                 devices[serial] = "retry"
                 continue
-            print("スマホとつながりました。")
+            usb_connected.set()
+            print("スマホとUSBでつながりました。")
             if serial not in opened:  # 差し直しのたびにタブを増やさない
                 opened.add(serial)
                 subprocess.run([adb, "-s", serial, "shell", "am", "start", "-a", "android.intent.action.VIEW",
@@ -135,7 +142,54 @@ def connect_phone(port):
         time.sleep(2)
 
 
+# ---- スマホ（インターネット） ----
+def find_cloudflared():
+    if found := shutil.which("cloudflared"):
+        return found
+    exe = TOOLS / "cloudflared.exe"
+    if not exe.exists():
+        print("初回の準備：ネット接続ツール（Cloudflare公式のcloudflared）をダウンロードしています…")
+        TOOLS.mkdir(parents=True, exist_ok=True)
+        part = exe.with_suffix(".part")  # 途中で切れたファイルを本物として使わない
+        urllib.request.urlretrieve(TUNNEL_URL, part)
+        part.replace(exe)
+    return str(exe)
+
+
+def open_tunnel(port):
+    global public_url
+    failed = False
+    while True:
+        try:
+            p = subprocess.Popen([find_cloudflared(), "tunnel", "--url", f"http://127.0.0.1:{port}"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
+            url = None
+            for line in p.stderr:  # 読み続けないとcloudflaredが止まる
+                if m := re.search(r"https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com", line):
+                    url = m[0]
+                if url and url != public_url and "Registered tunnel connection" in line:
+                    public_url, failed = url, False
+                    print(f"ネット経由で見る場合：{url}（QRコード：http://127.0.0.1:{port}/qr）")
+                    if not usb_connected.is_set():
+                        webbrowser.open(f"http://127.0.0.1:{port}/qr")
+            reason = "接続ツールが終了しました"
+        except Exception as e:
+            reason = e
+        public_url = None
+        if not failed:
+            failed = True
+            print(f"ネット経由の準備に失敗しました。続けて試します：{reason}")
+        time.sleep(10)
+
+
 # ---- 表示 ----
+QR_PAGE = """<!DOCTYPE html>
+<html lang="ja"><meta charset="utf-8"><title>スマホで開く</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0;min-height:100vh;display:grid;place-content:center;justify-items:center;gap:20px;padding:24px;background:#17101c;color:#fbf4f7;font:500 18px/1.6 "Yu Gothic UI",sans-serif;text-align:center}
+h1{margin:0;font-size:32px}svg{width:min(80vw,360px);height:auto;background:#fff}p{margin:0;overflow-wrap:anywhere}</style>
+<h1>スマホのカメラで読み取ってください</h1>%s<p>%s</p><p>開いたら、このタブは閉じて大丈夫です。</p></html>"""
+
 PAGE = """<!DOCTYPE html>
 <html lang="ja"><meta charset="utf-8"><title>いま流れてる曲</title>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -168,6 +222,7 @@ p{margin:.45em 0 0;font-size:clamp(22px,6.4vmin,40px);line-height:1.35;color:#d3
 <script>
 const $ = id => document.getElementById(id);
 let id = 0;
+$("hint").hidden = !document.fullscreenEnabled;  // iPhoneなど全画面にできない機種
 // 画面に収まる範囲で、曲名をできるだけ大きくする
 function fit() {
   for (let px = Math.min(innerWidth, innerHeight) * .2; px >= 28; px -= 2) {
@@ -212,6 +267,9 @@ class Handler(BaseHTTPRequestHandler):
             self.reply("text/html; charset=utf-8", PAGE.encode())
         elif path == "/now":
             self.reply("application/json", json.dumps({**now, "art": bool(now["art"])}).encode())
+        elif path == "/qr" and public_url:
+            svg = segno.make(public_url).svg_inline(scale=8, border=4, omitsize=True)
+            self.reply("text/html; charset=utf-8", (QR_PAGE % (svg, public_url)).encode())
         elif path == "/art" and now["art"]:
             self.reply("image/jpeg", now["art"].read_bytes())
         else:
@@ -237,6 +295,7 @@ def main():
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=connect_phone, args=(port,), daemon=True).start()
+    threading.Thread(target=open_tunnel, args=(port,), daemon=True).start()
     print(f"このPCで見る場合：http://127.0.0.1:{port}/")
     watch(db)
 
