@@ -21,11 +21,12 @@ Releasesから `now-playing.exe` をダウンロードして、ダブルクリ�
 
 - USBで使う場合も、初回だけネット接続が必要です。adbをGoogleの公式サイトから `%LOCALAPPDATA%\rekordbox-now-playing` に取得します。
 - ネットにつながっているPCでは、再生中の曲名・作曲者・ジャケットを中継サービス [ntfy.sh](https://ntfy.sh) に送ります。QRコードのURLを知っている人は誰でも見られます。
-- rekordboxのデータベースは読み取るだけで、書き込みません。
-- 曲が切り替わるのは、rekordboxの再生履歴に載ったとき（再生開始から約1分後）です。
+- rekordboxのメモリからデッキの曲名を読み、MASTERのデッキの曲を表示します。USBメモリから直接再生している曲にも対応します。読み取るだけで、書き込みはしません。
+- rekordboxの版によってはデッキを読めないことがあります。その場合は再生履歴で代用します（再生開始から約1分後に切り替わり、USBメモリ内の曲は出ません）。exeと同じフォルダにできる `now-playing-debug.txt` をIssueに貼ってもらえると直せるかもしれません（曲名が含まれます）。
+- 他のアプリのメモリを読むため、ウイルス対策ソフトに止められることがあります。
 - 作曲者が空の曲は、アーティスト名を表示します。
 - USBでつながらないときは、スマホのメーカーのUSBドライバーが必要な場合があります。
 
-### すぐに切り替えたい場合
+## 謝辞
 
-[rkbx_link](https://github.com/grufkork/rkbx_link) の設定で `file.enabled true` にし、`file.filename` に `now-playing.exe` と同じフォルダの `current_track.txt` を指定して、rkbx_linkを先に起動してください。マスターデッキの曲が表示されます。
+デッキ情報のメモリ上の構造は、[rkbx_link](https://github.com/grufkork/rkbx_link) が公開している情報を参考にしました。

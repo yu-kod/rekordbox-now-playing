@@ -1,7 +1,7 @@
 name: release
 on:
   push:
-    branches: [main, decks]
+    branches: [main]
   release:
     types: [published]
 permissions:
