@@ -108,21 +108,17 @@ finally:
     p.kill()
 
 if len(sys.argv) == 1:
-    from pyrekordbox.onelibrary import models as usb_models
     from pyrekordbox.onelibrary.database import BLOB as USB_BLOB
     import now_playing as n
 
     usb = tmp / "usb"
     (usb / "PIONEER/rekordbox").mkdir(parents=True); (usb / "PIONEER/b.jpg").write_bytes(b"USB")
     con = dbapi2.connect(str(usb / "PIONEER/rekordbox/exportLibrary.db")); con.execute(f"PRAGMA key='{deobfuscate(USB_BLOB)}'")
-    con.execute("CREATE TABLE x(y)"); con.commit(); con.close()
-    lib = n.OneLibrary(usb / "PIONEER/rekordbox/exportLibrary.db")
-    usb_models.Base.metadata.create_all(lib.engine)
-    for sql in ("INSERT INTO artist (artist_id, name) VALUES (1, '歌手'), (2, 'USB作曲P')", "INSERT INTO image (image_id, path) VALUES (1, '/PIONEER/b.jpg')",
-                "INSERT INTO content (content_id, title, artist_id_artist, artist_id_composer, image_id, path, fileName, fileSize, fileType, bitrate, bitDepth, samplingRate) "
-                "VALUES (1, 'USBの曲', 1, 2, 1, '/a', 'a', 1, 1, 1, 1, 1)"):
-        lib.session.execute(text(sql))
-    lib.session.commit()
+    con.executescript("""CREATE TABLE artist (artist_id, name); CREATE TABLE image (image_id, path);
+        CREATE TABLE content (title, artist_id_artist, artist_id_composer, image_id);
+        INSERT INTO artist VALUES (1, '歌手'), (2, 'USB作曲P'); INSERT INTO image VALUES (1, '/PIONEER/b.jpg');
+        INSERT INTO content VALUES ('USBの曲', 1, 2, 1);""")
+    con.commit(); con.close()
     n.drives = lambda: [tmp / "なし", usb]
     got = n.from_deck(db, "USBの曲", "歌手")
     assert got["by"] == "USB作曲P" and got["art"].read_bytes() == b"USB", got
