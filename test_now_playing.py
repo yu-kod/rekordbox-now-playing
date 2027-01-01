@@ -53,8 +53,8 @@ try:
         raise SystemExit(seen)
     get = lambda u: urllib.request.urlopen(url + u, timeout=5).read()
 
-    def expect(title):
-        for _ in range(100):
+    def expect(title, seconds=15):
+        for _ in range(seconds * 10):
             now = json.loads(get("/now"))
             if now["title"] == title:
                 return now
@@ -87,12 +87,45 @@ try:
             pg.wait_for_function("title.textContent === '作曲者あり' && cover.src.startsWith('https://ntfy.sh/')", timeout=30000)
             assert pg.request.get(pg.evaluate("cover.src")).body() == b"JPEG"
             print("ntfy.sh経由 ok")
+    if "--decks" in sys.argv:  # 偽のrekordbox.exeのメモリを読ませる（2つ目は構造を少しずらした版）
+        for flags in ([], ["-DDRIFT=16"]):
+            (tmp / "fake").mkdir(exist_ok=True)
+            exe = tmp / "fake" / f"{len(flags)}" / "rekordbox.exe"
+            exe.parent.mkdir()
+            subprocess.run(["gcc", "-finput-charset=UTF-8", "-fexec-charset=UTF-8", *flags, str(here / "fake_rekordbox.c"), "-o", str(exe)], check=True)
+            fake = subprocess.Popen([str(exe)], stdin=subprocess.PIPE)
+            start = time.time()
+            now = expect("作曲者あり", 60)
+            assert now["by"] == "作曲P" and now["art"], now
+            print("デッキ読み取り ok", flags, round(time.time() - start, 1), "秒")
+            fake.stdin.write(b"1"); fake.stdin.flush()
+            assert expect("USBだけの曲 (feat. 見本)")["by"] == "だれか"
+            fake.kill(); fake.wait()
+            time.sleep(3)
+            ins("djmdSongHistory", ID=f"d{len(flags)}", ContentID="11")
+            expect("作曲者なし")  # 読めなくなったら履歴に戻る
 finally:
     p.kill()
 
 if len(sys.argv) == 1:
+    from pyrekordbox.onelibrary import models as usb_models
+    from pyrekordbox.onelibrary.database import BLOB as USB_BLOB
     import now_playing as n
-    assert n.from_file(db, "作曲者あり\r\n歌手\r\n")["by"] == "作曲P"
-    assert n.from_file(db, "未登録\nだれか\n") == {"title": "未登録", "by": "だれか", "art": None}
-    assert n.from_file(db, "") is None
+
+    usb = tmp / "usb"
+    (usb / "PIONEER/rekordbox").mkdir(parents=True); (usb / "PIONEER/b.jpg").write_bytes(b"USB")
+    con = dbapi2.connect(str(usb / "PIONEER/rekordbox/exportLibrary.db")); con.execute(f"PRAGMA key='{deobfuscate(USB_BLOB)}'")
+    con.execute("CREATE TABLE x(y)"); con.commit(); con.close()
+    lib = n.OneLibrary(usb / "PIONEER/rekordbox/exportLibrary.db")
+    usb_models.Base.metadata.create_all(lib.engine)
+    for sql in ("INSERT INTO artist (artist_id, name) VALUES (1, '歌手'), (2, 'USB作曲P')", "INSERT INTO image (image_id, path) VALUES (1, '/PIONEER/b.jpg')",
+                "INSERT INTO content (content_id, title, artist_id_artist, artist_id_composer, image_id, path, fileName, fileSize, fileType, bitrate, bitDepth, samplingRate) "
+                "VALUES (1, 'USBの曲', 1, 2, 1, '/a', 'a', 1, 1, 1, 1, 1)"):
+        lib.session.execute(text(sql))
+    lib.session.commit()
+    n.drives = lambda: [tmp / "なし", usb]
+    got = n.from_deck(db, "USBの曲", "歌手")
+    assert got["by"] == "USB作曲P" and got["art"].read_bytes() == b"USB", got
+    assert n.from_deck(db, "作曲者あり", "歌手")["by"] == "作曲P"
+    assert n.from_deck(db, "未登録", "だれか") == {"title": "未登録", "by": "だれか", "art": None}
 print("ok")
